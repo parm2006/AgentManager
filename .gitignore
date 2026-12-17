@@ -1,0 +1,10 @@
+build/
+share/
+*.dll
+*.exe
+*.tmp
+*.log
+t3-chat-sync/local_config.json
+relay/node.txt
+relay/style.ini
+relay/style-path.txt

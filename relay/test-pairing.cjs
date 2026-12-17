@@ -1,0 +1,27 @@
+const assert=require('assert/strict'),fs=require('fs'),path=require('path'),cp=require('child_process');
+const home=fs.mkdtempSync(path.join(require('os').tmpdir(),'relay-pair-'));
+const env={...process.env,USERPROFILE:home,CODEX_HOME:path.join(home,'.codex'),CLAUDE_CONFIG_DIR:path.join(home,'.claude'),T3CODE_HOME:path.join(home,'.t3')};
+const app=path.join(home,'AppData/Local/AgentRelay');
+for(const d of ['.claude','.codex','.gemini/config'])fs.mkdirSync(path.join(home,d),{recursive:true});
+const codex=path.join(env.CODEX_HOME,'hooks.json');
+const unrelated={hooks:{Stop:[{hooks:[{type:'command',command:'existing'}]}]}};
+fs.writeFileSync(codex,JSON.stringify(unrelated));
+const configure=(name,...opts)=>cp.execFileSync(process.execPath,[path.join(__dirname,'setup.cjs'),'--only='+name,...opts],{env});
+const status=()=>{
+ cp.execFileSync(process.execPath,[path.join(__dirname,'monitor.cjs'),'--once'],{env});
+ return Object.fromEntries(fs.readFileSync(path.join(app,'connections.tsv'),'utf8').split('\n').map(x=>x.split('\t')));
+};
+assert.equal(status().Codex,'Available');
+configure('Codex','--interactive');
+assert.equal(status().Codex,'Interactive');
+assert.equal(status().Claude,'Available');
+configure('Codex');
+assert.equal(status().Codex,'Configured');
+configure('Codex','--remove');
+assert.equal(status().Codex,'Off');
+assert.deepEqual(JSON.parse(fs.readFileSync(codex)),unrelated);
+configure('T3','--remove');assert.equal(status().T3,'Off');
+configure('T3');assert.equal(status().T3,'Not found');
+configure('Antigravity');configure('Claude');configure('Codex');
+assert.equal(status().Antigravity,'Configured');assert.equal(status().Codex,'Configured');assert.equal(status().Claude,'Configured');
+console.log('Passed per-app setup, review toggle, disconnect, reconnect, missing T3, and existing hook preservation.');

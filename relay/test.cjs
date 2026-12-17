@@ -1,0 +1,16 @@
+const assert=require('assert/strict'),m=require('./monitor.cjs'),fs=require('fs'),path=require('path'),cp=require('child_process');
+const root=fs.mkdtempSync(path.join(require('os').tmpdir(),'relay-test-'));
+const env={...process.env,USERPROFILE:root,CODEX_HOME:path.join(root,'.codex'),CLAUDE_CONFIG_DIR:path.join(root,'.claude')};
+for(const d of ['.codex','.claude','.gemini/config'])fs.mkdirSync(path.join(root,d),{recursive:true});
+const run=(file,args=[],input={})=>cp.execFileSync(process.execPath,[file,...args],{env,input:JSON.stringify(input),encoding:'utf8'});
+run('setup.cjs');run('setup.cjs');
+assert.equal(JSON.parse(fs.readFileSync(path.join(root,'.codex/hooks.json'))).hooks.Stop.length,1);
+for(const [p,e] of [['Antigravity',{conversationId:'1',hookEventName:'PreInvocation'}],['Claude',{session_id:'2',hook_event_name:'PermissionRequest'}],['Codex',{session_id:'3',hook_event_name:'PermissionRequest'}]])assert.equal(run('hook.cjs',[p],e),'');
+run('monitor.cjs',['--once']);
+const rows=JSON.parse(fs.readFileSync(path.join(root,'AppData/Local/AgentRelay/state.json'))).agents;
+assert.deepEqual(rows.map(x=>x.provider),['Claude','Codex','Antigravity']);
+assert.deepEqual(rows.map(x=>x.status),['waiting','waiting','running']);
+assert.equal(m.codexState(['task_started','turn_aborted'].map(type=>({type:'event_msg',payload:{type}}))).status,'stopped');
+assert.equal(m.claudeState([{type:'assistant',message:{stop_reason:'end_turn'}}]).status,'done');
+run('setup.cjs',['--remove']);assert.equal(JSON.parse(fs.readFileSync(path.join(root,'.codex/hooks.json'))).hooks.Stop,undefined);
+console.log('Passed hook setup, deduplication, events, priority, lifecycle and removal.');

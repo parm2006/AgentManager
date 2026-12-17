@@ -1,0 +1,5 @@
+{
+  "path_aliases": {
+    "C:\\path\\to\\old-project-dir": "C:\\path\\to\\current-project-dir"
+  }
+}
