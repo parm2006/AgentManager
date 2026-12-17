@@ -2,7 +2,7 @@
 
 An all-in-one AI agent notch controller and developer workflow toolkit for Windows, powered by [Windhawk](https://windhawk.net/).
 
-**[Install via Windhawk Mod Store (`agent-manager`)](https://windhawk.net/mods/agent-manager)** · **[Download Companion Pack (`v1.0.0`)](https://github.com/parm2006/AgentManager/releases/latest)**
+**[Install via Windhawk Mod Store (`agent-manager`)](https://windhawk.net/mods/agent-manager)** ([Store PR #8853](https://github.com/ramensoftware/windhawk-mods/pull/8853)) · **[Download Companion Pack (`v1.0.0`)](https://github.com/parm2006/AgentManager/releases/latest)**
 
 ![AgentManager Relay Notch](assets/relay-preview.png)
 
