@@ -2,7 +2,7 @@
 // @id              agent-manager
 // @name            AgentManager
 // @description     AI agent notch controller, global developer shortcuts, focused quick process killer, auto-clicker, and optional T3 Code chat sync
-// @version         1.0
+// @version         1.1
 // @author          Parth Mohnot
 // @github          https://github.com/parm2006
 // @homepage        https://github.com/parm2006/AgentManager
@@ -565,32 +565,41 @@ HRESULT OpenTargetFromExplorer(PCWSTR target, PCWSTR args = nullptr, PCWSTR work
     return hr;
 }
 
-void StartRelayNotch() {
+bool RelayEnabled() {
     // Default to enabled when setting has not been explicitly turned off (only 0 when user disables it).
     PCWSTR rawNotch = Wh_GetStringSetting(L"companionDir");
     bool hasSettings = rawNotch && *rawNotch;
     Wh_FreeStringSetting(rawNotch);
-    if (hasSettings && !Wh_GetIntSetting(L"enableNotch")) return;
+    return !hasSettings || Wh_GetIntSetting(L"enableNotch");
+}
+
+bool TryStartRelay(std::wstring& eventName) {
+    if (!GetShellWindow()) return false;
     std::wstring exe = FindRelayExe();
     if (exe.empty()) {
         Wh_Log(L"AgentManager: Relay.exe not found in companionDir; notch skipped.");
-        return;
+        return false;
     }
-    std::wstring evName = L"Local\\Relay.AM." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;0x00100002;;;WD)", SDDL_REVISION_1, &sd, nullptr)) {
-        sa.lpSecurityDescriptor = sd;
+    if (!g_relayStopEvent) {
+        std::wstring evName = L"Local\\Relay.AM." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;0x00100002;;;WD)", SDDL_REVISION_1, &sd, nullptr)) {
+            sa.lpSecurityDescriptor = sd;
+        }
+        g_relayStopEvent = CreateEventW(sd ? &sa : nullptr, TRUE, FALSE, evName.c_str());
+        if (sd) LocalFree(sd);
+        if (!g_relayStopEvent) return false;
+        eventName = evName;
     }
-    g_relayStopEvent = CreateEventW(sd ? &sa : nullptr, TRUE, FALSE, evName.c_str());
-    if (sd) LocalFree(sd);
+    if (WaitForSingleObject(g_stopEvent, 0) != WAIT_TIMEOUT) return false;
     std::wstring workDir = DirName(exe);
-    HRESULT hr = OpenTargetFromExplorer(exe.c_str(), evName.c_str(), workDir.c_str(), SW_SHOWNORMAL);
+    HRESULT hr = OpenTargetFromExplorer(exe.c_str(), eventName.c_str(), workDir.c_str(), SW_SHOWNORMAL);
     if (FAILED(hr)) {
         Wh_Log(L"AgentManager: failed to launch Relay.exe: 0x%08X", static_cast<UINT>(hr));
-        if (g_relayStopEvent) { CloseHandle(g_relayStopEvent); g_relayStopEvent = nullptr; }
     }
+    return SUCCEEDED(hr);
 }
 
 void StopRelayNotch() {
@@ -601,6 +610,35 @@ void StopRelayNotch() {
     }
 }
 
+// Keep Explorer COM calls off the hotkey thread. A successful shell request
+// is asynchronous, so confirm startup via the same session mutex as Notch.cs.
+DWORD WINAPI RelayWorker(void*) {
+    std::wstring eventName;
+    unsigned misses = 0;
+    DWORD delay = 0;
+    bool initialized = false;
+    while (WaitForSingleObject(g_stopEvent, delay) == WAIT_TIMEOUT) {
+        HANDLE mutex = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\ParthAgentRelay");
+        if (mutex) {
+            CloseHandle(mutex);
+            misses = 0;
+            delay = 5000;
+            continue;
+        }
+        if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+            delay = 10000;
+            continue;
+        }
+        if (!initialized) initialized = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+        bool requested = initialized && TryStartRelay(eventName);
+        // Back off if the companion is missing or repeatedly fails to start.
+        if (misses < 20) ++misses;
+        delay = misses >= 20 ? 60000 : requested ? 6000 : 3000;
+    }
+    StopRelayNotch();
+    if (initialized) CoUninitialize();
+    return 0;
+}
 void LaunchQuickKiller(const std::wstring& customTarget) {
     std::wstring script = FindQuickKillerScript(customTarget);
     if (script.empty()) {
@@ -663,7 +701,6 @@ DWORD WINAPI HotkeyThread(void*) {
     }
     bool ready = SUCCEEDED(com);
     bool autoClickerRegistered = ready && RegisterAutoClickerHotkey();
-    if (ready) StartRelayNotch();
     HANDLE clickTimer = nullptr;
     Wh_SetIntValue(L"lastError", static_cast<int>(g_hotkeyError.load()));
     Wh_SetIntValue(L"registered", ready ? 1 : 0);
@@ -671,6 +708,11 @@ DWORD WINAPI HotkeyThread(void*) {
     if (ready) g_hotkeyError = ERROR_SUCCESS;
     Wh_SetIntValue(L"processId", static_cast<int>(GetCurrentProcessId()));
     SetEvent(g_readyEvent);
+    HANDLE relayThread = nullptr;
+    if (ready && RelayEnabled()) {
+        relayThread = CreateThread(nullptr, 0, RelayWorker, nullptr, 0, nullptr);
+        if (!relayThread) Wh_Log(L"Relay worker creation failed: %u", GetLastError());
+    }
 
     while (ready) {
         HANDLE events[] = {g_stopEvent, clickTimer};
@@ -719,7 +761,11 @@ DWORD WINAPI HotkeyThread(void*) {
         }
     }
 
-    StopRelayNotch();
+    if (relayThread) {
+        SetEvent(g_stopEvent);
+        WaitForSingleObject(relayThread, INFINITE);
+        CloseHandle(relayThread);
+    }
     StopAutoClicker(clickTimer);
     if (autoClickerRegistered) UnregisterHotKey(nullptr, kAutoClickerHotkey);
     for (size_t i = 0; i < bindings.size(); ++i) UnregisterHotKey(nullptr, kFirstHotkey + static_cast<int>(i));
